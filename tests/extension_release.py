@@ -1,4 +1,4 @@
-"""Check offline and store bundles and Pages using independent version numbers."""
+"""Check browser-specific versions, reproducibility and release packaging."""
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,6 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package
-import publish_pages as pages
 
 
 class ExtensionReleaseTest(unittest.TestCase):
@@ -32,46 +31,40 @@ class ExtensionReleaseTest(unittest.TestCase):
         self.browser = "Rivulo-1.2.3-browser-extension.zip"
         self.firefox = "Rivulo-1.2.4-firefox-extension.zip"
 
-    def bundle(self, desktop, store=False):
-        with patch.object(package, "ROOT", self.root), patch.object(package, "VERSION", desktop):
-            package.extensions(self.dist, store=store)
-        return {p.name: pages.digest(p) for p in self.dist.glob("*.zip")}
+    def bundle(self, store=False):
+        with patch.object(package, "ROOT", self.root):
+            archives = package.extensions(self.dist, store=store)
+        return {p.name: package.digest(p) for p in archives}
 
-    def test_desktop_only_upgrade(self):
+    def test_packages(self):
         for store in (False, True):
             with self.subTest(store=store):
-                first = self.bundle("2.0.0", store)
+                first = self.bundle(store)
                 self.assertEqual(set(first), {self.browser, self.firefox})
                 os.utime(self.root / "extension/background.js", (946684800, 946684800))
-                self.assertEqual(first, self.bundle("2.1.0", store))
+                self.assertEqual(first, self.bundle(store))
                 with zipfile.ZipFile(self.dist / self.browser) as z:
                     self.assertEqual("key" in json.loads(z.read("manifest.json")), not store)
+                    self.assertNotIn("manifest.firefox.json", z.namelist())
+                with zipfile.ZipFile(self.dist / self.firefox) as z:
+                    doc = json.loads(z.read("manifest.json"))
+                    self.assertEqual(doc["browser_specific_settings"]["gecko"]["id"], "rivulo@farnaherry.github.io")
+                if not store:
+                    sums = (self.dist / "SHA256SUMS").read_text().splitlines()
+                    self.assertEqual({name: sha for sha, name in map(str.split, sums)}, first)
 
-    def test_download_page(self):
-        version = "2.1.0"
-        self.bundle(version)
-        for name in [*pages.desktop_assets(version).values(), "aria2-next-3.1.5-source.tar.gz"]:
-            (self.dist / name).touch()
-        sums = "".join(f"{pages.digest(p)}  {p.name}\n" for p in self.dist.iterdir())
-        (self.dist / "SHA256SUMS").write_text(sums)
-        files = pages.verify(self.dist, version)
-        pages.render_site(self.root, self.dist, files, version, "test")
-        html = (self.root / "index.html").read_text("utf8")
-        for name, label in [(self.browser, "Chrome / Edge / Chromium · v1.2.3"),
-                            (self.firefox, "Firefox · v1.2.4")]:
-            self.assertIn(f'downloads/v{version}/{name}', html)
-            self.assertIn(label, html)
-        self.assertIn(f"桌面稳定版 · v{version}", html)
+    def test_tag_matches_newest_manifest(self):
+        with patch.object(package, "ROOT", self.root):
+            package.check_tag("v1.2.4")
+            for tag in ("v1.2.3", "v1.2.5", "v1.2.4-beta"):
+                with self.assertRaises(ValueError):
+                    package.check_tag(tag)
 
-    def test_reject_ambiguous_or_mislabeled_archives(self):
-        names = self.bundle("2.1.0")
-        wrong = self.browser.replace("1.2.3", "2.1.0")
-        for candidates in ([self.firefox], [*names, wrong]):
-            with self.assertRaises(ValueError):
-                pages.extension_assets(self.dist, candidates)
-        (self.dist / self.browser).rename(self.dist / wrong)
-        with self.assertRaisesRegex(ValueError, "identity mismatch"):
-            pages.extension_assets(self.dist, [wrong, self.firefox])
+    def test_mislabeled_firefox_package(self):
+        source = self.root / "extension"
+        shutil.copyfile(source / "manifest.json", source / "manifest.firefox.json")
+        with self.assertRaisesRegex(ValueError, "Unexpected browser"):
+            self.bundle()
 
 
 if __name__ == "__main__":

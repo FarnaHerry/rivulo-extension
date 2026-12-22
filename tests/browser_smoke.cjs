@@ -10,7 +10,7 @@ const {setTimeout: delay} = require("node:timers/promises");
 const {chromium} = require("playwright-core");
 
 const id = "dllnolbmaaleimcjeamjhaepbbbbiemd";
-const extension = path.resolve("extension");
+const extension = path.resolve(__dirname, "../extension");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "rivulo-browser-"));
 const profile = path.join(home, ".config/google-chrome-for-testing");
 const state = path.join(home, "state");
@@ -59,7 +59,7 @@ async function waitFor(fn) {
 async function main() {
   assert.equal(process.platform, "linux");
   fs.mkdirSync(state);
-  const manifest = execFileSync("python", ["scripts/register_host.py", process.argv[2], id],
+  const manifest = execFileSync("python", [process.argv[3] || "scripts/register_host.py", process.argv[2], id],
     {env, encoding: "utf8"}).trim();
   assert.equal(path.dirname(manifest), path.join(home, ".config/google-chrome/NativeMessagingHosts"));
   // Chrome for Testing uses a separate user data directory from Chrome stable.
